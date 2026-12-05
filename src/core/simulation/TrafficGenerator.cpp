@@ -54,12 +54,9 @@ bool TrafficGenerator::generateVehicle(DirectionId direction) {
     if (laneCount == 1) {
         laneIndex = 0;
     } else if (laneCount == 2) {
-        if (turnDirection == TurnDirection::Right) laneIndex = 1;
-        else if (turnDirection == TurnDirection::Left) laneIndex = 0;
-        else {
-            std::uniform_int_distribution<int> straightLaneDistribution(0, 1);
-            laneIndex = straightLaneDistribution(m_random);
-        }
+        // A dedicated left lane prevents a through vehicle at its front
+        // from blocking the protected left-turn phase.
+        laneIndex = turnDirection == TurnDirection::Left ? 0 : 1;
     } else {
         if (turnDirection == TurnDirection::Right) laneIndex = 2;
         else if (turnDirection == TurnDirection::Straight) laneIndex = 1;

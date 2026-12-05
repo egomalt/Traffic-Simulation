@@ -61,3 +61,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
 add_executable(experiment_runner tools/experiment_runner.cpp)
 target_link_libraries(experiment_runner PRIVATE TrafficCore Qt${QT_VERSION_MAJOR}::Core)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(traffic_controller_tests tests/traffic_controller_tests.cpp)
+    target_link_libraries(traffic_controller_tests PRIVATE TrafficCore)
+    add_test(NAME traffic_controller_tests COMMAND traffic_controller_tests)
+endif()

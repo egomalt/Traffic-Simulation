@@ -59,9 +59,7 @@ static RunMetrics runOnce(const Scenario& s, FILE* csv, unsigned int seed) {
     const double horizonSec = 600.0;
 
     SimulationEngine engine;
-    // Если в SimulationEngine предусмотрена установка сида (например, через генератор), 
-    // можно задействовать, либо инициализировать рандом внутри движка.
-    // engine.setRandomSeed(seed); 
+    engine.setRandomSeed(seed);
     
     SimulationConfig cfg = makeConfig(s);
     cfg.timeStepDt = dt;
@@ -137,6 +135,8 @@ int main() {
         // Эксперимент 4: All-Red против параллельного пропуска пешеходов, цикл 90 с
         {"exp4_peds_allred",      ControllerMode::Static,   600,  600, false, false,     800,   90.0},
         {"exp4_peds_parallel",    ControllerMode::Static,   600,  600, false, true,      800,   90.0},
+        {"exp5_static_protected",  ControllerMode::Static,   400,  400, false, false,     300,   0.0},
+        {"exp5_dynamic_protected", ControllerMode::Dynamic,  400,  400, false, false,     300,   0.0},
     };
 
     FILE* summary = std::fopen("summary.csv", "w");

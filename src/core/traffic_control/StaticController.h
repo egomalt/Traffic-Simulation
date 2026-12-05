@@ -13,6 +13,7 @@ public:
         std::vector<TrafficLight>& trafficLights) override;
 
     void reset() override;
+    bool isPedestrianWalk() const;
 
 private:
     enum class Phase {

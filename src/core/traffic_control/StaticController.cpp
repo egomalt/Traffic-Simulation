@@ -16,6 +16,10 @@ void StaticController::reset() {
     m_phaseTime = 0.0;
 }
 
+bool StaticController::isPedestrianWalk() const {
+    return m_phase == Phase::AllRedPedestrian && m_phaseTime < 7.0;
+}
+
 void StaticController::setMainColors(
     std::vector<TrafficLight>& trafficLights,
     LightColor northSouthColor,
@@ -138,10 +142,7 @@ void StaticController::update(
         phaseDuration = 0.45 * ewGreenTime;
         break;
     case Phase::AllRedPedestrian:
-        phaseDuration = m_config.pedestrianGreenSec;
-        if (phaseDuration <= 0.0) {
-            phaseDuration = 15.0;
-        }
+        phaseDuration = pedestrianPhaseDurationSec(m_config);
         break;
     case Phase::NorthSouthRedYellow:
         phaseDuration = redYellowTime;

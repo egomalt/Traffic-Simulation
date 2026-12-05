@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Types.h"
+#include <algorithm>
 
 enum class IntersectionTopology {
     Lanes_2x2,
@@ -36,3 +37,11 @@ struct SimulationConfig {
 
     double timeStepDt{0.05};
 };
+
+// Allow seven seconds to enter the crossing, then clearance at 1 m/s.
+inline double pedestrianPhaseDurationSec(const SimulationConfig& config) {
+    const double halfNS = config.topology == IntersectionTopology::Lanes_3x3 ? 10.5 : 7.0;
+    const double halfEW = config.topology == IntersectionTopology::Lanes_2x2 ? 7.0 : 10.5;
+    return std::max(config.pedestrianGreenSec,
+                    7.0 + 2.0 * std::max(halfNS, halfEW) + 1.0);
+}

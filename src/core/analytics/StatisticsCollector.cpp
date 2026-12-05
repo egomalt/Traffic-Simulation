@@ -7,6 +7,7 @@ void StatisticsCollector::reset() {
   m_lastWaitUpdateTimes.clear();
   m_passedVehicleIds.clear();
   m_totalWaitTimeSec = 0.0;
+  m_totalWaitTimeOfPassedVehicles = 0.0;
   m_totalCarsPassed = 0;
   m_currentCarsInQueue = 0;
   m_timeSinceLastSample = 0.0;

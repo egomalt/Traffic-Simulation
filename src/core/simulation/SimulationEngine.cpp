@@ -64,7 +64,7 @@ void SimulationEngine::updateTrafficLights(double dt) {
     if (m_config.mode == ControllerMode::Static) {
         m_staticController.update(dt, m_intersection.getTrafficLights());
     } else if (m_config.mode == ControllerMode::Dynamic) {
-        m_dynamicController.update(dt, m_intersection.getTrafficLights(), m_vehicles);
+        m_dynamicController.update(dt, m_intersection.getTrafficLights(), m_vehicles, m_pedestrians);
     }
 
     for (TrafficLight& trafficLight : m_intersection.getTrafficLights()) {
@@ -312,37 +312,42 @@ void SimulationEngine::updatePedestrians(double dt) {
     if (dt <= 0.0) return;
 
     bool northRed = false, southRed = false, eastRed = false, westRed = false;
+    bool northGreen = false, southGreen = false, eastGreen = false, westGreen = false;
     bool anyLeftArrowGreen = false;
 
     for (const TrafficLight& trafficLight : m_intersection.getTrafficLights()) {
         bool red = (trafficLight.getColor() == LightColor::Red)
         && !trafficLight.isLeftArrowGreen()
             && !trafficLight.isParallelPedsGreen();
+        const bool green = trafficLight.getColor() == LightColor::Green;
 
         if (trafficLight.isLeftArrowGreen()) {
             anyLeftArrowGreen = true;
         }
 
-        if (trafficLight.getDirection() == DirectionId::North) northRed = red;
-        else if (trafficLight.getDirection() == DirectionId::South) southRed = red;
-        else if (trafficLight.getDirection() == DirectionId::East) eastRed = red;
-        else if (trafficLight.getDirection() == DirectionId::West) westRed = red;
+        if (trafficLight.getDirection() == DirectionId::North) { northRed = red; northGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::South) { southRed = red; southGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::East) { eastRed = red; eastGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::West) { westRed = red; westGreen = green; }
     }
 
-    bool allRed = northRed && southRed && eastRed && westRed;
     bool parallelAllowed = m_config.allowParallelPeds;
+    const bool pedestrianWalk = m_config.mode == ControllerMode::Dynamic
+        ? m_dynamicController.isPedestrianWalk() : m_staticController.isPedestrianWalk();
 
     for (Pedestrian& pedestrian : m_pedestrians) {
         bool canCross = false;
         const DirectionId crossing = pedestrian.getTargetCrossing();
 
         if (parallelAllowed) {
-            if (crossing == DirectionId::North || crossing == DirectionId::South) canCross = northRed && southRed;
-            else canCross = eastRed && westRed;
+            if (crossing == DirectionId::North || crossing == DirectionId::South)
+                canCross = northRed && southRed && eastGreen && westGreen;
+            else
+                canCross = eastRed && westRed && northGreen && southGreen;
 
             if (anyLeftArrowGreen) canCross = false;
         } else {
-            canCross = allRed;
+            canCross = pedestrianWalk;
         }
 
         if (pedestrian.isWaiting()) {
@@ -406,25 +411,28 @@ void SimulationEngine::removePedestriansOutsideScene() {
 void SimulationEngine::updatePedestrianLights(std::vector<PedestrianTrafficLightRenderData>& lights) const {
     lights.clear();
     bool northRed = false, southRed = false, eastRed = false, westRed = false;
+    bool northGreen = false, southGreen = false, eastGreen = false, westGreen = false;
     bool anyLeftArrowGreen = false;
 
     for (const TrafficLight& trafficLight : m_intersection.getTrafficLights()) {
         bool red = (trafficLight.getColor() == LightColor::Red)
         && !trafficLight.isLeftArrowGreen()
             && !trafficLight.isParallelPedsGreen();
+        const bool green = trafficLight.getColor() == LightColor::Green;
 
         if (trafficLight.isLeftArrowGreen()) {
             anyLeftArrowGreen = true;
         }
 
-        if (trafficLight.getDirection() == DirectionId::North) northRed = red;
-        else if (trafficLight.getDirection() == DirectionId::South) southRed = red;
-        else if (trafficLight.getDirection() == DirectionId::East) eastRed = red;
-        else if (trafficLight.getDirection() == DirectionId::West) westRed = red;
+        if (trafficLight.getDirection() == DirectionId::North) { northRed = red; northGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::South) { southRed = red; southGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::East) { eastRed = red; eastGreen = green; }
+        else if (trafficLight.getDirection() == DirectionId::West) { westRed = red; westGreen = green; }
     }
 
-    bool allRed = northRed && southRed && eastRed && westRed;
     bool parallelAllowed = m_config.allowParallelPeds;
+    const bool pedestrianWalk = m_config.mode == ControllerMode::Dynamic
+        ? m_dynamicController.isPedestrianWalk() : m_staticController.isPedestrianWalk();
 
     const double halfNS = (m_config.topology == IntersectionTopology::Lanes_3x3) ? 10.5 : 7.0;
     const double halfEW = (m_config.topology == IntersectionTopology::Lanes_2x2) ? 7.0 : 10.5;
@@ -444,11 +452,13 @@ void SimulationEngine::updatePedestrianLights(std::vector<PedestrianTrafficLight
         light.corner = i;
 
         if (parallelAllowed) {
-            light.signalNS = (eastRed && westRed && !anyLeftArrowGreen) ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
-            light.signalEW = (northRed && southRed && !anyLeftArrowGreen) ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
+            light.signalNS = (eastRed && westRed && northGreen && southGreen && !anyLeftArrowGreen)
+                ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
+            light.signalEW = (northRed && southRed && eastGreen && westGreen && !anyLeftArrowGreen)
+                ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
         } else {
-            light.signalNS = allRed ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
-            light.signalEW = allRed ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
+            light.signalNS = pedestrianWalk ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
+            light.signalEW = pedestrianWalk ? PedestrianLightSignal::Green : PedestrianLightSignal::Red;
         }
         lights.push_back(light);
     }

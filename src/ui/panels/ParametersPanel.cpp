@@ -173,7 +173,7 @@ ParametersPanel::ParametersPanel(QWidget* parent) : QWidget(parent) {
     auto* lGlobal = new QFormLayout(m_globalWidget);
     addSliderRow(lGlobal, "Общий цикл (с):", 30, 180, 90, m_slTotalT, m_sbTotalT);
     addSliderRow(lGlobal, "Видимость (м):", 20, 150, 60, m_slDistD, m_sbDistD);
-    addSliderRow(lGlobal, "З-ый пеш-в (с):", 5, 60, 15, m_slPedZ, m_sbPedZ);
+    addSliderRow(lGlobal, "Мин. пеш. фаза (с):", 5, 60, 15, m_slPedZ, m_sbPedZ);
     addSliderRow(lGlobal, "Поток пеш-в:", 50, 1000, 300, m_slPedFlow, m_sbPedFlow);
     addSliderRow(lGlobal, "Ск-ть min (км/ч):", 20, 140, 30, m_slMinSpeed, m_sbMinSpeed);
     addSliderRow(lGlobal, "Ск-ть max (км/ч):", 20, 140, 80, m_slMaxSpeed, m_sbMaxSpeed);

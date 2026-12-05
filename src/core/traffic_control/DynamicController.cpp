@@ -13,17 +13,29 @@ void DynamicController::setConfig(const SimulationConfig& config) {
 
 void DynamicController::reset() {
     m_state = ControllerState::Green;
-    m_currentPhase = m_config.permitLeftTurnFilter ? LogicalPhase::NS_Concurrent : LogicalPhase::North_Split;
+    m_currentPhase = LogicalPhase::NS_Concurrent;
     m_nextPhase = m_currentPhase;
     m_stateTime = 0.0;
     m_currentGreenTime = 0.0;
+    m_passageGapSec = 0.0;
     m_timeSinceLastPedPhase = 0.0;
 
-    for (auto& app : m_approaches) {
+    for (auto& app : m_phaseDemand) {
         app = ApproachData{};
     }
     m_carsInIntersection = 0;
-    m_totalWaitingQueue = 0;
+    m_pedestrianCall = false;
+    m_waitingSec.fill(0.0);
+}
+
+bool DynamicController::isPedestrianWalk() const {
+    return m_currentPhase == LogicalPhase::Pedestrian &&
+           m_state == ControllerState::Green && m_currentGreenTime < 7.0;
+}
+
+void DynamicController::updatePedestrianCall(const std::vector<Pedestrian>& pedestrians) {
+    m_pedestrianCall = std::any_of(pedestrians.begin(), pedestrians.end(),
+                                   [](const Pedestrian& pedestrian) { return pedestrian.isWaiting(); });
 }
 
 double DynamicController::getDistanceToStopLine(DirectionId dir, const Vector2D& pos) const {
@@ -41,12 +53,12 @@ double DynamicController::getDistanceToStopLine(DirectionId dir, const Vector2D&
 }
 
 void DynamicController::updateMetrics(const std::vector<Vehicle>& vehicles) {
-    for (auto& app : m_approaches) {
+    for (auto& app : m_phaseDemand) {
         app.queueCars = 0;
         app.movingCars = 0;
+        app.detectorCars = 0;
     }
     m_carsInIntersection = 0;
-    m_totalWaitingQueue = 0;
 
     const double hwNS = (m_config.topology == IntersectionTopology::Lanes_3x3) ? 10.5 : 7.0;
     const double hwEW = (m_config.topology == IntersectionTopology::Lanes_2x2) ? 7.0 : 10.5;
@@ -66,81 +78,64 @@ void DynamicController::updateMetrics(const std::vector<Vehicle>& vehicles) {
         if (dist < 0.0 || dist > m_config.visibilityDistance) {
             continue;
         }
-        int idx = 0;
-        if (dir == DirectionId::South) idx = 0;
-        else if (dir == DirectionId::North) idx = 1;
-        else if (dir == DirectionId::East)  idx = 2;
-        else if (dir == DirectionId::West)  idx = 3;
+        const bool ns = dir == DirectionId::North || dir == DirectionId::South;
+        const bool protectedLeft = !m_config.permitLeftTurnFilter &&
+                                   v.getTurnDirection() == TurnDirection::Left;
+        const int idx = (ns ? 0 : 2) + (protectedLeft ? 1 : 0);
+
+        if (dist <= 30.0) {
+            m_phaseDemand[idx].detectorCars++;
+        }
 
         if (speedMs < 2.0) {
-            m_approaches[idx].queueCars++;
-            m_totalWaitingQueue++;
+            m_phaseDemand[idx].queueCars++;
         } else {
-            m_approaches[idx].movingCars++;
+            m_phaseDemand[idx].movingCars++;
         }
     }
 }
 
 bool DynamicController::canSwitchFromGreen() const {
     if (m_currentPhase == LogicalPhase::Pedestrian) {
-        return m_currentGreenTime >= m_config.pedestrianGreenSec;
+        return m_currentGreenTime >= pedestrianPhaseDurationSec(m_config);
     }
 
-    if (m_carsInIntersection > 0 && m_currentGreenTime < 45.0) {
-        return false;
+    const bool leftPhase = m_currentPhase == LogicalPhase::NS_Left ||
+                           m_currentPhase == LogicalPhase::EW_Left;
+    const double maxGreenSec = leftPhase ? 12.0 : 45.0;
+
+    int activeIdx = 0;
+    if (m_currentPhase == LogicalPhase::NS_Left) activeIdx = 1;
+    else if (m_currentPhase == LogicalPhase::EW_Concurrent) activeIdx = 2;
+    else if (m_currentPhase == LogicalPhase::EW_Left) activeIdx = 3;
+
+    const int activeQueue = m_phaseDemand[activeIdx].queueCars;
+    int competingDemand = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (i != activeIdx) competingDemand += m_phaseDemand[i].queueCars + m_phaseDemand[i].movingCars;
     }
 
-    int activeQueue = 0;
-    int competingQueue = 0;
-
-    if (m_config.permitLeftTurnFilter) {
-        if (m_currentPhase == LogicalPhase::NS_Concurrent) {
-            activeQueue = m_approaches[0].queueCars + m_approaches[1].queueCars;
-            competingQueue = m_approaches[2].queueCars + m_approaches[3].queueCars;
-        } else {
-            activeQueue = m_approaches[2].queueCars + m_approaches[3].queueCars;
-            competingQueue = m_approaches[0].queueCars + m_approaches[1].queueCars;
-        }
-    } else {
-        if (m_currentPhase == LogicalPhase::North_Split) {
-            activeQueue = m_approaches[0].queueCars;
-            competingQueue = m_approaches[1].queueCars + m_approaches[2].queueCars + m_approaches[3].queueCars;
-        } else if (m_currentPhase == LogicalPhase::South_Split) {
-            activeQueue = m_approaches[1].queueCars;
-            competingQueue = m_approaches[0].queueCars + m_approaches[2].queueCars + m_approaches[3].queueCars;
-        } else if (m_currentPhase == LogicalPhase::East_Split) {
-            activeQueue = m_approaches[2].queueCars;
-            competingQueue = m_approaches[0].queueCars + m_approaches[1].queueCars + m_approaches[3].queueCars;
-        } else if (m_currentPhase == LogicalPhase::West_Split) {
-            activeQueue = m_approaches[3].queueCars;
-            competingQueue = m_approaches[0].queueCars + m_approaches[1].queueCars + m_approaches[2].queueCars;
-        }
-    }
-
-    const double minGreen = std::max(12.0, 4.0 + 1.8 * activeQueue);
+    const double minGreen = std::min(maxGreenSec,
+        std::max(leftPhase ? 6.0 : 12.0, 4.0 + 1.8 * activeQueue));
     if (m_currentGreenTime < minGreen) {
         return false;
     }
 
-    if (competingQueue == 0) {
+    const bool pedestrianDue = !m_config.allowParallelPeds && m_pedestrianCall &&
+                               m_timeSinceLastPedPhase >= 120.0;
+    if (competingDemand == 0 && !pedestrianDue) {
         return false;
     }
 
-    if (activeQueue == 0) {
+    if (m_currentGreenTime >= maxGreenSec) {
         return true;
     }
 
-    constexpr double kMaxGreenSec = 45.0;
-    if (m_currentGreenTime >= kMaxGreenSec) {
-        return true;
-    }
-
-    return false;
+    return activeQueue == 0 && m_passageGapSec >= 3.0;
 }
 
 DynamicController::LogicalPhase DynamicController::determineNextPhase() const {
-    if (!m_config.allowParallelPeds && m_timeSinceLastPedPhase >= 120.0 &&
-        m_totalWaitingQueue <= 2 && m_carsInIntersection == 0) {
+    if (!m_config.allowParallelPeds && m_pedestrianCall && m_timeSinceLastPedPhase >= 120.0) {
         return LogicalPhase::Pedestrian;
     }
 
@@ -148,30 +143,58 @@ DynamicController::LogicalPhase DynamicController::determineNextPhase() const {
         if (m_currentPhase == LogicalPhase::NS_Concurrent) {
             return LogicalPhase::EW_Concurrent;
         }
+        if (m_currentPhase == LogicalPhase::Pedestrian) {
+            const int nsQueue = m_phaseDemand[0].queueCars;
+            const int ewQueue = m_phaseDemand[2].queueCars;
+            return ewQueue > nsQueue ? LogicalPhase::EW_Concurrent : LogicalPhase::NS_Concurrent;
+        }
         return LogicalPhase::NS_Concurrent;
     }
 
-    const LogicalPhase allSplits[4] = {
-        LogicalPhase::North_Split,
-        LogicalPhase::South_Split,
-        LogicalPhase::East_Split,
-        LogicalPhase::West_Split
+    // Serve the protected left turn immediately after its through phase.
+    // Otherwise a left-turning leader can hold the shared lane through
+    // another whole axis cycle.
+    if (m_currentPhase == LogicalPhase::NS_Concurrent &&
+        m_phaseDemand[1].queueCars + m_phaseDemand[1].movingCars > 0) {
+        return LogicalPhase::NS_Left;
+    }
+    if (m_currentPhase == LogicalPhase::EW_Concurrent &&
+        m_phaseDemand[3].queueCars + m_phaseDemand[3].movingCars > 0) {
+        return LogicalPhase::EW_Left;
+    }
+
+    const LogicalPhase phases[4] = {
+        LogicalPhase::NS_Concurrent,
+        LogicalPhase::NS_Left,
+        LogicalPhase::EW_Concurrent,
+        LogicalPhase::EW_Left
     };
 
     int maxQueue = -1;
     LogicalPhase best = m_currentPhase;
+    double oldestWait = -1.0;
+    LogicalPhase oldest = m_currentPhase;
 
     for (int i = 0; i < 4; ++i) {
-        if (allSplits[i] == m_currentPhase) continue;
-        const int score = m_approaches[i].queueCars * 2 + m_approaches[i].movingCars;
+        if (phases[i] == m_currentPhase) continue;
+        const int score = m_phaseDemand[i].queueCars * 2 + m_phaseDemand[i].movingCars;
+        if (score > 0 && m_waitingSec[i] > oldestWait) {
+            oldestWait = m_waitingSec[i];
+            oldest = phases[i];
+        }
         if (score > maxQueue) {
             maxQueue = score;
-            best = allSplits[i];
+            best = phases[i];
         }
     }
 
+    if (oldestWait >= 120.0) {
+        return oldest;
+    }
+
     if (maxQueue == 0) {
-        return m_currentPhase;
+        return m_currentPhase == LogicalPhase::Pedestrian
+            ? LogicalPhase::NS_Concurrent : m_currentPhase;
     }
 
     return best;
@@ -195,6 +218,8 @@ void DynamicController::applyPhaseLights(std::vector<TrafficLight>& trafficLight
     }
 
     const bool showLeftArrow = !m_config.permitLeftTurnFilter;
+    const bool arrowPhase = targetPhase == LogicalPhase::NS_Left ||
+                            targetPhase == LogicalPhase::EW_Left;
 
     for (auto& light : trafficLights) {
         const DirectionId dir = light.getDirection();
@@ -209,17 +234,15 @@ void DynamicController::applyPhaseLights(std::vector<TrafficLight>& trafficLight
             case LogicalPhase::EW_Concurrent:
                 if (dir == DirectionId::East || dir == DirectionId::West) isActivePhase = true;
                 break;
-            case LogicalPhase::North_Split:
-                if (dir == DirectionId::North) { isActivePhase = true; isLeftActivePhase = true; }
+            case LogicalPhase::NS_Left:
+                if (dir == DirectionId::North || dir == DirectionId::South) {
+                    isActivePhase = true; isLeftActivePhase = true;
+                }
                 break;
-            case LogicalPhase::South_Split:
-                if (dir == DirectionId::South) { isActivePhase = true; isLeftActivePhase = true; }
-                break;
-            case LogicalPhase::East_Split:
-                if (dir == DirectionId::East) { isActivePhase = true; isLeftActivePhase = true; }
-                break;
-            case LogicalPhase::West_Split:
-                if (dir == DirectionId::West) { isActivePhase = true; isLeftActivePhase = true; }
+            case LogicalPhase::EW_Left:
+                if (dir == DirectionId::East || dir == DirectionId::West) {
+                    isActivePhase = true; isLeftActivePhase = true;
+                }
                 break;
             case LogicalPhase::Pedestrian:
                 break;
@@ -227,8 +250,8 @@ void DynamicController::applyPhaseLights(std::vector<TrafficLight>& trafficLight
         }
 
         if (isActivePhase) {
-            light.setColor(targetColor);
-            const bool arrowOn = (targetColor != LightColor::Red && targetColor != LightColor::Yellow);
+            light.setColor(arrowPhase ? LightColor::Red : targetColor);
+            const bool arrowOn = targetColor == LightColor::Green;
             light.setLeftArrow(showLeftArrow, showLeftArrow && isLeftActivePhase && arrowOn);
         } else {
             light.setColor(LightColor::Red);
@@ -242,8 +265,29 @@ void DynamicController::update(double dt, std::vector<TrafficLight>& trafficLigh
     m_stateTime += dt;
     m_timeSinceLastPedPhase += dt;
 
+    if (!m_config.permitLeftTurnFilter) {
+        const LogicalPhase phases[4] = {LogicalPhase::NS_Concurrent, LogicalPhase::NS_Left,
+                                         LogicalPhase::EW_Concurrent, LogicalPhase::EW_Left};
+        for (int i = 0; i < 4; ++i) {
+            const bool hasDemand = m_phaseDemand[i].queueCars + m_phaseDemand[i].movingCars > 0;
+            if (!hasDemand || (m_currentPhase == phases[i] && m_state == ControllerState::Green)) {
+                m_waitingSec[i] = 0.0;
+            } else {
+                m_waitingSec[i] += dt;
+            }
+        }
+    }
+
     if (m_state == ControllerState::Green) {
         m_currentGreenTime += dt;
+        if (m_currentPhase != LogicalPhase::Pedestrian) {
+            int activeIdx = 0;
+            if (m_currentPhase == LogicalPhase::NS_Left) activeIdx = 1;
+            else if (m_currentPhase == LogicalPhase::EW_Concurrent) activeIdx = 2;
+            else if (m_currentPhase == LogicalPhase::EW_Left) activeIdx = 3;
+            m_passageGapSec = m_phaseDemand[activeIdx].detectorCars > 0
+                ? 0.0 : m_passageGapSec + dt;
+        }
 
         if (canSwitchFromGreen()) {
             const LogicalPhase next = determineNextPhase();
@@ -275,6 +319,7 @@ void DynamicController::update(double dt, std::vector<TrafficLight>& trafficLigh
             m_state = ControllerState::Green;
             m_stateTime = 0.0;
             m_currentGreenTime = 0.0;
+            m_passageGapSec = 0.0;
         }
     }
 
@@ -284,7 +329,9 @@ void DynamicController::update(double dt, std::vector<TrafficLight>& trafficLigh
 void DynamicController::update(
     double dt,
     std::vector<TrafficLight>& trafficLights,
-    const std::vector<Vehicle>& vehicles) {
+    const std::vector<Vehicle>& vehicles,
+    const std::vector<Pedestrian>& pedestrians) {
     updateMetrics(vehicles);
+    updatePedestrianCall(pedestrians);
     update(dt, trafficLights);
 }
